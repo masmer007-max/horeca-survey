@@ -575,13 +575,11 @@ if (localStorage.getItem('horeca_survey_done')) {
 const PROGRESS = { b1:10, b2:35, bgate:50, b3:65, b4:80, b5:95 };
 const LABELS = { b1:'Blok 1 z 5', b2:'Blok 2 z 5', bgate:'Volitelná část', b3:'Blok 3 z 5', b4:'Blok 4 z 5', b5:'Blok 5 z 5' };
 let scales = {};
-let responseId = !localStorage.getItem('horeca_survey_done')
-  ? (localStorage.getItem('horeca_survey_id') || null)
-  : null;
-
-function setResponseId(id) {
-  responseId = id;
-  localStorage.setItem('horeca_survey_id', id);
+let rowExists = false;
+let responseId = null;
+if (!localStorage.getItem('horeca_survey_done')) {
+  responseId = localStorage.getItem('horeca_survey_id') || crypto.randomUUID();
+  localStorage.setItem('horeca_survey_id', responseId);
 }
 
 let saveTimer = null;
@@ -591,18 +589,18 @@ function scheduleSave() {
 }
 
 async function saveProgress() {
+  if (!responseId) return;
   const data = collect();
   data.partial = true;
+  data.id = responseId;
   try {
-    if (responseId === null) {
-      const { data: result, error } = await db
-        .from('survey_responses')
-        .insert([data])
-        .select('id')
-        .single();
-      if (!error && result) setResponseId(result.id);
+    if (!rowExists) {
+      const { error } = await db.from('survey_responses').insert([data]);
+      if (!error) rowExists = true;
+      else console.error('Insert error:', error);
     } else {
-      await db.from('survey_responses').update(data).eq('id', responseId);
+      const { error } = await db.from('survey_responses').update(data).eq('id', responseId);
+      if (error) console.error('Update error:', error);
     }
   } catch(e) {
     console.error('Save error:', e);
@@ -749,14 +747,15 @@ async function send(partial) {
   const data = collect();
   data.partial = partial;
 
+  data.id = responseId;
   try {
-    if (responseId) {
+    if (!rowExists) {
+      const { error } = await db.from('survey_responses').insert([data]);
+      if (!error) rowExists = true;
+      else console.error('Supabase error:', error);
+    } else {
       const { error } = await db.from('survey_responses').update(data).eq('id', responseId);
       if (error) console.error('Supabase error:', error);
-    } else {
-      const { data: result, error } = await db.from('survey_responses').insert([data]).select('id').single();
-      if (error) console.error('Supabase error:', error);
-      if (result) responseId = result.id;
     }
   } catch(e) {
     console.error('Network error:', e);
@@ -787,12 +786,16 @@ document.addEventListener('blur', e => {
 }, true);
 
 function handleBeforeUnload(e) {
-  if (localStorage.getItem('horeca_survey_done')) return;
-  if (!responseId) return;
+  if (localStorage.getItem('horeca_survey_done') || !responseId) return;
   const data = collect();
   data.partial = true;
-  fetch(`${SUPABASE_URL}/rest/v1/survey_responses?id=eq.${responseId}`, {
-    method: 'PATCH',
+  data.id = responseId;
+  const method = rowExists ? 'PATCH' : 'POST';
+  const url = rowExists
+    ? `${SUPABASE_URL}/rest/v1/survey_responses?id=eq.${responseId}`
+    : `${SUPABASE_URL}/rest/v1/survey_responses`;
+  fetch(url, {
+    method,
     headers: {
       'Content-Type': 'application/json',
       'apikey': SUPABASE_ANON_KEY,
